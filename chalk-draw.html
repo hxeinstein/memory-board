@@ -70,6 +70,8 @@ textarea.t{resize:none;height:84px;line-height:1.5}
 .ok.wait{background:#fff6d6;border-color:#d9a400}.ok.bad{background:#ffe3dc;border-color:#c0392b}
 .raw{margin-top:12px;font-size:14px;color:#6a5a48}.raw summary{cursor:pointer;font-weight:700}.raw .tool{margin-top:8px}
 .foot{text-align:center;font-size:11px;color:#a8977f;margin-top:18px}
+.left{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;justify-content:center;background:#fff6d8;border:2px solid #e8c766;border-radius:14px;padding:10px 14px;margin:16px 0 0;font-size:17px;line-height:1.45;color:#4a3a1c}
+.left[hidden]{display:none}
 </style>
 </head>
 <body>
@@ -78,6 +80,8 @@ textarea.t{resize:none;height:84px;line-height:1.5}
     <h1>우리 반 <b>추억 칠판</b></h1>
     <p>칠판에 남길 그림과 한마디를 만들어요 🖍️</p>
   </div>
+
+  <div class="left" id="left" hidden><span id="leftT"></span><button class="tool" id="fresh">🧽 새로 시작</button></div>
 
   <div class="cols">
   <div class="card" id="cName">
@@ -114,6 +118,8 @@ textarea.t{resize:none;height:84px;line-height:1.5}
     <button class="big send" id="send">📮 선생님께 보내기</button>
     <button class="big share" id="share">📤 카톡으로 선생님께 보내기</button>
     <div class="ok" id="okmsg"></div>
+    <div class="gl" style="margin:12px 0 4px">보낸 다음 이 기기를 다른 친구가 쓰면 눌러 주세요.</div>
+    <button class="tool" id="fresh2">🧽 새로 시작</button>
     <details class="raw"><summary>코드 직접 복사하기</summary>
       <textarea class="t" id="code" readonly></textarea>
       <button class="tool" id="copy">📋 코드 복사</button>
@@ -357,6 +363,18 @@ var Chalk = (function () {
     pad.width = Math.round(r.width * dpr); pad.height = Math.round(r.height * dpr);
     redraw();
   }
+  /* 새로 시작: 이 기기에 남은 이름·그림·한마디를 지워요(학교 태블릿을 돌려 쓸 때) */
+  function wipe() {
+    if (!window.confirm('이 기기에 있는 이름, 그림, 한마디를 모두 지우고 새로 시작할까요?\n(이미 보낸 것은 그대로 있어요)')) return;
+    try { localStorage.removeItem(KEY); } catch (e) { }
+    state = { name: '', msg: '', strokes: [], c: 0, w: 1 }; hist = []; cur = null; ers = null; pid = null; erasing = false;
+    $('name').value = ''; $('msg').value = ''; mc(); $('code').value = ''; $('err').textContent = ''; say('', ''); $('send').textContent = '📮 선생님께 보내기';
+    $('done').classList.remove('on'); $('left').hidden = true; tools(); redraw(); window.scrollTo(0, 0); $('name').focus();
+  }
+  $('fresh').onclick = wipe; $('fresh2').onclick = wipe;
+  if (state.name || state.msg || state.strokes.length) {
+    $('leftT').textContent = (state.name ? state.name + ' 친구가' : '전에') + ' 만들던 것이 이 기기에 남아 있어요. 이어서 할 수 있어요. 내 것이 아니면'; $('left').hidden = false;
+  }
   function setT() { var s = pad.width / GRID; g.setTransform(s, 0, 0, s, 0, 0); }
   function redraw() {
     setT(); if (!boardTex) boardTex = makeTex();
@@ -399,25 +417,37 @@ var Chalk = (function () {
     if (ers.length) { hist.push({ t: 'erase', items: ers }); save(); }
     ers = null; updateUI();
   }
+  /* 펜이나 손가락 하나만 받아요. 두 번째 손가락과 펜을 쥔 손바닥은 무시하고, 손바닥이 먼저 닿았으면 펜이 이겨요. */
+  var pid = null, ptype = '', penAt = 0;
+  function between(e) { var l = e.getCoalescedEvents ? e.getCoalescedEvents() : []; return l.length ? l : [e]; }   // 화면 한 장 사이에 지나간 점들
+  function mine(e) { if (e.pointerType === 'pen') penAt = Date.now(); return e.pointerId === pid; }
   pad.addEventListener('pointerdown', function (e) {
+    var pen = e.pointerType === 'pen'; if (pen) penAt = Date.now();
+    if (pid !== null) {
+      e.preventDefault(); if (!pen || ptype === 'pen') return;
+      if (ers) endErase(); cur = null; redraw();      // 손바닥이 그린 선은 버려요
+    } else if (e.pointerType === 'touch' && Date.now() - penAt < 1500) { e.preventDefault(); return; }
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    pid = e.pointerId; ptype = e.pointerType;
     if (erasing) {
       e.preventDefault(); pad.setPointerCapture(e.pointerId); ers = [];
       var q = pos(e); eraseAt(q[0], q[1]); return;
     }
-    if (used() >= ChalkCode.MAX_PTS) { updateUI(); return; }
+    if (used() >= ChalkCode.MAX_PTS) { pid = null; updateUI(); return; }
     e.preventDefault(); pad.setPointerCapture(e.pointerId);
     var p = pos(e); cur = { c: state.c, w: state.w, p: [p[0], p[1]] };
     $('hint').style.display = 'none';
     setT(); Chalk.drawStrokes(g, [cur], 0, 0, GRID, 1);
   });
   pad.addEventListener('pointermove', function (e) {
+    if (!mine(e)) return;
     if (ers) {
       e.preventDefault();
-      (e.getCoalescedEvents ? e.getCoalescedEvents() : [e]).forEach(function (ev) { var q = pos(ev); eraseAt(q[0], q[1]); });
+      between(e).forEach(function (ev) { var q = pos(ev); eraseAt(q[0], q[1]); });
       return;
     }
     if (!cur) return; e.preventDefault();
-    var list = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+    var list = between(e);
     list.forEach(function (ev) {
       var p = pos(ev), n = cur.p.length;
       if (Math.hypot(p[0] - cur.p[n - 2], p[1] - cur.p[n - 1]) < 0.9) return;
@@ -427,7 +457,8 @@ var Chalk = (function () {
     });
     updateUI();
   });
-  function end() {
+  function end(e) {
+    if (!mine(e)) return; pid = null;
     if (ers) { endErase(); return; }
     if (!cur) return;
     cur.p = rdp(cur.p, 0.55).map(function (v) { return Math.max(0, Math.min(255, Math.round(v))); });
